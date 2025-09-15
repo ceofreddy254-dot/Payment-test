@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Payment Flow - Fast, Secure, Neon-Powered Payments</title>
+    <meta name="description" content="Experience the future of payments with Payment Flow - fast, secure, and neon-powered digital transactions with M-Pesa integration.">
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Firebase CDN -->
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
+        import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, signOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
+        
+        // Firebase Configuration
+        const firebaseConfig = {
+            apiKey: "AIzaSyArLojfmElkdCpgW42CX28E4cOvBMx77PE",
+            authDomain: "auth-15121.firebaseapp.com",
+            projectId: "auth-15121",
+            storageBucket: "auth-15121.firebasestorage.app",
+            messagingSenderId: "658191107164",
+            appId: "1:658191107164:web:a9fccb62c89e70a9f79299",
+            measurementId: "G-2JR5BK3NZ9"
+        };
+        
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        
+        // Server URL
+        const serverUrl = "https://stk-push-6qv3.onrender.com";
+
+        // ========================
+        // UI Helpers
+        // ========================
+        function showPage(page) {
+            ["login-page", "signup-page", "forgot-page", "dashboard-page"].forEach(id => {
+                document.getElementById(id).classList.add("hidden");
+            });
+            document.getElementById(page).classList.remove("hidden");
+        }
+
+        function showPopup(title, message, onOk = null) {
+            document.getElementById("popup-title").innerText = title;
+            document.getElementById("popup-message").innerText = message;
+            document.getElementById("popup-modal").classList.remove("hidden");
+            window.popupOkCallback = onOk;
+        }
+
+        function closePopup() {
+            document.getElementById("popup-modal").classList.add("hidden");
+            if (typeof window.popupOkCallback === "function") {
+                window.popupOkCallback();
+            }
+            window.popupOkCallback = null;
+        }
+
+        function setButtonLoading(btnId, loading, text) {
+            const btn = document.getElementById(btnId);
+            if (loading) {
+                btn.disabled = true;
+                btn.innerHTML = `<svg class="spinner w-4 h-4 inline mr-2" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg><span>${text}</span>`;
+            } else {
+                btn.disabled = false;
+                if (btnId === 'deposit-btn') {
+                    btn.innerHTML = `<svg class="w-5 h-5 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
+                    </svg><span>${text}</span>`;
+                } else {
+                    btn.innerHTML = `<span>${text}</span>`;
+                }
+            }
+        }
+
+        // ========================
+        // Auth Functions
+        // ========================
+        async function signup() {
+            const email = document.getElementById("signup-email").value;
+            const password = document.getElementById("signup-password").value;
+            const phone = document.getElementById("signup-phone").value;
+
+            if (!phone.match(/^254[0-9]{9}$/)) {
+                return showPopup("Error", "Phone must be in format 254XXXXXXXXX");
+            }
+
+            setButtonLoading('signup-btn', true, 'Creating account...');
+
+            try {
+                await createUserWithEmailAndPassword(auth, email, password);
+
+                // Save email + phone to backend
+                await fetch(`${serverUrl}/api/users`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email, phone })
+                });
+
+                showPopup("Account Created", "Signup successful. Please log in.", () => showPage("login-page"));
+            } catch (err) {
+                showPopup("Signup Failed", err.message);
+            } finally {
+                setButtonLoading('signup-btn', false, 'Create Account');
+            }
+        }
+
+        async function login() {
+            const email = document.getElementById("login-email").value;
+            const password = document.getElementById("login-password").value;
+
+            setButtonLoading('login-btn', true, 'Logging in...');
+
+            try {
+                await signInWithEmailAndPassword(auth, email, password);
+                const res = await fetch(`${serverUrl}/api/users/email/${encodeURIComponent(email)}`);
+                const data = await res.json();
+                if (data.success) {
+                    await refreshBalance(data.phone);
+                    showPage("dashboard-page");
+                } else {
+                    showPopup("Login Failed", "User not found in backend");
+                }
+            } catch (err) {
+                showPopup("Login Failed", err.message);
+            } finally {
+                setButtonLoading('login-btn', false, 'Login');
+            }
+        }
+
+        async function forgotPassword() {
+            const email = document.getElementById("forgot-email").value;
+            
+            setButtonLoading('forgot-btn', true, 'Sending...');
+            
+            try {
+                await sendPasswordResetEmail(auth, email);
+                showPopup("Email Sent", "Check your inbox for reset instructions.", () => showPage("login-page"));
+            } catch (err) {
+                showPopup("Error", err.message);
+            } finally {
+                setButtonLoading('forgot-btn', false, 'Send Reset Link');
+            }
+        }
+
+        async function logout() {
+            await signOut(auth);
+            showPopup("Logged Out", "You have been logged out.", () => showPage("login-page"));
+        }
+
+        // ========================
+        // Balance + Deposit
+        // ========================
+        async function refreshBalance(phone) {
+            const res = await fetch(`${serverUrl}/balance/check`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ phone })
+            });
+            const data = await res.json();
+            if (data.success) {
+                document.getElementById("balance-amount").innerText = `KSh ${data.balance}`;
+            } else {
+                showPopup("Error", data.message || "Could not fetch balance");
+            }
+        }
+
+        async function deposit() {
+            const amount = prompt("Enter deposit amount:");
+            if (!amount) return;
+
+            const user = auth.currentUser;
+            if (!user) return showPopup("Error", "Not logged in");
+
+            setButtonLoading('deposit-btn', true, 'Processing...');
+
+            const resUser = await fetch(`${serverUrl}/api/users/email/${encodeURIComponent(user.email)}`);
+            const dataUser = await resUser.json();
+            const phone = dataUser.phone;
+
+            const res = await fetch(`${serverUrl}/stkpush`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ phone, amount })
+            });
+            const data = await res.json();
+
+            setButtonLoading('deposit-btn', false, 'Deposit Money');
+
+            if (data.success) {
+                showPopup("Deposit Successful", `KSh ${amount} added.`, async () => {
+                    await refreshBalance(phone);
+                });
+            } else {
+                showPopup("Deposit Failed", data.message || "Something went wrong");
+            }
+        }
+
+        // ========================
+        // Auto Auth State
+        // ========================
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                const res = await fetch(`${serverUrl}/api/users/email/${encodeURIComponent(user.email)}`);
+                const data = await res.json();
+                if (data.success) {
+                    await refreshBalance(data.phone);
+                    showPage("dashboard-page");
+                }
+            } else {
+                showPage("login-page");
+            }
+        });
+
+        // ========================
+        // Expose to Window
+        // ========================
+        window.signup = signup;
+        window.login = login;
+        window.forgotPassword = forgotPassword;
+        window.logout = logout;
+        window.deposit = deposit;
+        window.closePopup = closePopup;
+        window.showPage = showPage;
+    </script>
+
+    <style>
+        /* Neon Cyberpunk Styling */
+        :root {
+            --neon-blue: #00f5ff;
+            --neon-pink: #ff00ff;
+            --neon-purple: #9d4edd;
+            --neon-cyan: #00ffff;
+            --neon-green: #39ff14;
+            --cyber-black: #0a0a0a;
+        }
+
+        body {
+            background: var(--cyber-black);
+            background-image: 
+                radial-gradient(circle at 25% 25%, rgba(157, 78, 221, 0.1) 0%, transparent 50%),
+                radial-gradient(circle at 75% 75%, rgba(0, 245, 255, 0.1) 0%, transparent 50%),
+                radial-gradient(circle at 50% 50%, rgba(255, 0, 255, 0.05) 0%, transparent 50%);
+        }
+
+        /* Animations */
+        @keyframes float {
+            0%, 100% { transform: translateY(0px) rotate(0deg); }
+            50% { transform: translateY(-20px) rotate(180deg); }
+        }
+
+        @keyframes drift {
+            from { transform: translateX(-100vw) translateY(0px); }
+            to { transform: translateX(100vw) translateY(-100px); }
+        }
+
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+
+        /* Components */
+        .glass-card {
+            background: rgba(10, 10, 10, 0.7);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(0, 245, 255, 0.3);
+            box-shadow: 
+                0 0 20px rgba(0, 245, 255, 0.1),
+                inset 0 1px 0 rgba(255, 255, 255, 0.1);
+            transition: all 0.3s ease;
+        }
+
+        .glass-card:hover {
+            border-color: rgba(0, 245, 255, 0.6);
+            box-shadow: 
+                0 0 30px rgba(0, 245, 255, 0.2),
+                inset 0 1px 0 rgba(255, 255, 255, 0.2);
+        }
+
+        .neon-input {
+            background: rgba(0, 0, 0, 0.5);
+            border: 1px solid rgba(0, 245, 255, 0.3);
+            color: #fff;
+            transition: all 0.3s ease;
+        }
+
+        .neon-input:focus {
+            border-color: var(--neon-blue);
+            box-shadow: 0 0 10px rgba(0, 245, 255, 0.4);
+            outline: none;
+        }
+
+        .neon-input::placeholder {
+            color: rgba(255, 255, 255, 0.5);
+        }
+
+        .neon-btn {
+            background: linear-gradient(45deg, var(--neon-purple), var(--neon-blue));
+            border: none;
+            box-shadow: 0 0 15px rgba(0, 245, 255, 0.3);
+            transition: all 0.3s ease;
+        }
+
+        .neon-btn:hover:not(:disabled) {
+            box-shadow: 0 0 25px rgba(0, 245, 255, 0.5);
+            transform: translateY(-2px);
+        }
+
+        .neon-btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .hero-text {
+            background: linear-gradient(45deg, var(--neon-blue), var(--neon-pink));
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 0 0 30px rgba(0, 245, 255, 0.5);
+        }
+
+        .balance-card {
+            background: linear-gradient(135deg, rgba(157, 78, 221, 0.1), rgba(0, 245, 255, 0.1));
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(0, 245, 255, 0.2);
+        }
+
+        .floating-particle {
+            position: absolute;
+            width: 4px;
+            height: 4px;
+            background: var(--neon-cyan);
+            border-radius: 50%;
+            box-shadow: 0 0 10px var(--neon-cyan);
+            animation: float 8s ease-in-out infinite;
+        }
+
+        .neon-line {
+            position: absolute;
+            height: 1px;
+            background: linear-gradient(90deg, transparent, var(--neon-pink), transparent);
+            box-shadow: 0 0 10px var(--neon-pink);
+            animation: drift 25s linear infinite;
+        }
+
+        .spinner {
+            animation: spin 1s linear infinite;
+        }
+
+        .text-neon-blue { color: var(--neon-blue); }
+        .text-neon-pink { color: var(--neon-pink); }
+        .text-neon-purple { color: var(--neon-purple); }
+        .text-neon-cyan { color: var(--neon-cyan); }
+        .text-neon-green { color: var(--neon-green); }
+    </style>
+</head>
+<body class="min-h-screen font-sans text-white overflow-x-hidden relative">
+    
+    <!-- Animated Background -->
+    <div class="fixed inset-0 z-0 pointer-events-none">
+        <!-- Floating Particles -->
+        <div class="floating-particle" style="top: 20%; left: 10%; animation-delay: 0s;"></div>
+        <div class="floating-particle" style="top: 60%; left: 80%; animation-delay: 2s;"></div>
+        <div class="floating-particle" style="top: 40%; left: 30%; animation-delay: 4s;"></div>
+        <div class="floating-particle" style="top: 80%; left: 60%; animation-delay: 1s;"></div>
+        
+        <!-- Drifting Neon Lines -->
+        <div class="neon-line" style="top: 25%; width: 200px; animation-delay: 0s;"></div>
+        <div class="neon-line" style="top: 65%; width: 150px; animation-delay: 10s;"></div>
+        <div class="neon-line" style="top: 45%; width: 300px; animation-delay: 5s;"></div>
+    </div>
+
+    <!-- Main Container -->
+    <div class="relative z-10 flex items-center justify-center min-h-screen p-4">
+        <div class="w-full max-w-md">
+
+            <!-- Login Page -->
+            <div id="login-page" class="glass-card rounded-2xl p-8">
+                <div class="text-center mb-8">
+                    <h1 class="hero-text text-4xl font-bold mb-2">Welcome to Payment Flow</h1>
+                    <p class="text-neon-cyan text-lg">Fast, Secure, Neon-Powered Payments</p>
+                </div>
+                
+                <h2 class="text-2xl font-semibold text-center text-neon-blue mb-6">Login</h2>
+                
+                <div class="space-y-4">
+                    <input 
+                        id="login-email" 
+                        type="email" 
+                        placeholder="Enter your email"
+                        class="neon-input w-full px-4 py-3 rounded-lg"
+                        required
+                        data-testid="input-login-email"
+                    >
+                    <input 
+                        id="login-password" 
+                        type="password" 
+                        placeholder="Enter your password"
+                        class="neon-input w-full px-4 py-3 rounded-lg"
+                        required
+                        data-testid="input-login-password"
+                    >
+                    <button 
+                        id="login-btn"
+                        onclick="login()" 
+                        class="neon-btn w-full py-3 px-6 rounded-lg text-white font-semibold"
+                        data-testid="button-login"
+                    >
+                        <span>Login</span>
+                    </button>
+                </div>
+
+                <div class="text-center space-y-2 mt-6">
+                    <p class="text-gray-400">Don't have an account? 
+                        <button 
+                            onclick="showPage('signup-page')" 
+                            class="text-neon-cyan hover:text-neon-blue transition-colors ml-1"
+                            data-testid="link-signup"
+                        >
+                            Sign up
+                        </button>
+                    </p>
+                    <p class="text-gray-400">
+                        <button 
+                            onclick="showPage('forgot-page')" 
+                            class="text-neon-pink hover:text-neon-purple transition-colors"
+                            data-testid="link-forgot-password"
+                        >
+                            Forgot password?
+                        </button>
+                    </p>
+                </div>
+            </div>
+
+            <!-- Signup Page -->
+            <div id="signup-page" class="glass-card rounded-2xl p-8 hidden">
+                <h2 class="text-2xl font-semibold text-center text-neon-green mb-6">Create Account</h2>
+                
+                <div class="space-y-4">
+                    <input 
+                        id="signup-email" 
+                        type="email" 
+                        placeholder="Enter your email"
+                        class="neon-input w-full px-4 py-3 rounded-lg"
+                        required
+                        data-testid="input-signup-email"
+                    >
+                    <input 
+                        id="signup-password" 
+                        type="password" 
+                        placeholder="Create password"
+                        class="neon-input w-full px-4 py-3 rounded-lg"
+                        required
+                        data-testid="input-signup-password"
+                    >
+                    <input 
+                        id="signup-phone" 
+                        type="tel" 
+                        placeholder="254XXXXXXXXX"
+                        class="neon-input w-full px-4 py-3 rounded-lg"
+                        required
+                        data-testid="input-signup-phone"
+                    >
+                    <p class="text-xs text-neon-cyan">Phone format: 254XXXXXXXXX (Kenyan numbers only)</p>
+                    
+                    <button 
+                        id="signup-btn"
+                        onclick="signup()" 
+                        class="neon-btn w-full py-3 px-6 rounded-lg text-white font-semibold"
+                        data-testid="button-signup"
+                    >
+                        <span>Create Account</span>
+                    </button>
+                </div>
+
+                <div class="text-center mt-6">
+                    <p class="text-gray-400">Already have an account? 
+                        <button 
+                            onclick="showPage('login-page')" 
+                            class="text-neon-cyan hover:text-neon-blue transition-colors ml-1"
+                            data-testid="link-back-to-login"
+                        >
+                            Login
+                        </button>
+                    </p>
+                </div>
+            </div>
+
+            <!-- Forgot Password Page -->
+            <div id="forgot-page" class="glass-card rounded-2xl p-8 hidden">
+                <h2 class="text-2xl font-semibold text-center text-neon-pink mb-6">Reset Password</h2>
+                
+                <div class="space-y-4">
+                    <input 
+                        id="forgot-email" 
+                        type="email" 
+                        placeholder="Enter your email"
+                        class="neon-input w-full px-4 py-3 rounded-lg"
+                        required
+                        data-testid="input-forgot-email"
+                    >
+                    <button 
+                        id="forgot-btn"
+                        onclick="forgotPassword()" 
+                        class="neon-btn w-full py-3 px-6 rounded-lg text-white font-semibold"
+                        data-testid="button-forgot-password"
+                    >
+                        <span>Send Reset Link</span>
+                    </button>
+                </div>
+
+                <div class="text-center mt-6">
+                    <p class="text-gray-400">Remember your password? 
+                        <button 
+                            onclick="showPage('login-page')" 
+                            class="text-neon-cyan hover:text-neon-blue transition-colors ml-1"
+                            data-testid="link-back-to-login-from-forgot"
+                        >
+                            Back to login
+                        </button>
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Dashboard Page -->
+        <div id="dashboard-page" class="w-full max-w-6xl hidden">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                <!-- Balance Card -->
+                <div class="balance-card rounded-2xl p-8">
+                    <h2 class="text-2xl font-semibold text-neon-blue mb-6">Account Balance</h2>
+                    <div class="text-center">
+                        <div class="text-5xl font-bold text-neon-green mb-2">
+                            <span id="balance-amount" data-testid="text-balance-amount">KSh 0</span>
+                        </div>
+                        <p class="text-gray-400">Available Balance</p>
+                    </div>
+                    <div class="h-px bg-gradient-to-r from-transparent via-neon-blue to-transparent my-6"></div>
+                    <div class="text-center">
+                        <p class="text-neon-cyan">Secure • Instant • Reliable</p>
+                    </div>
+                </div>
+
+                <!-- Actions Card -->
+                <div class="glass-card rounded-2xl p-8">
+                    <h2 class="text-2xl font-semibold text-neon-purple mb-6">Quick Actions</h2>
+                    
+                    <div class="space-y-4">
+                        <button 
+                            id="deposit-btn"
+                            onclick="deposit()" 
+                            class="neon-btn w-full py-4 px-6 rounded-lg text-white font-semibold flex items-center justify-center"
+                            data-testid="button-deposit"
+                        >
+                            <svg class="w-5 h-5 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
+                            </svg>
+                            <span>Deposit Money</span>
+                        </button>
+                        
+                        <button 
+                            onclick="logout()" 
+                            class="w-full py-4 px-6 rounded-lg border border-red-500 text-red-400 hover:bg-red-500 hover:text-white transition-all duration-300 font-semibold"
+                            data-testid="button-logout"
+                        >
+                            Logout
+                        </button>
+                    </div>
+
+                    <div class="text-center text-gray-400 text-sm mt-6">
+                        <p>Need help? Contact support</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Popup Modal -->
+    <div id="popup-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 hidden">
+        <div class="glass-card rounded-2xl p-8 max-w-md w-full mx-4">
+            <h2 id="popup-title" class="text-xl font-semibold text-neon-blue mb-4" data-testid="text-popup-title">Title</h2>
+            <p id="popup-message" class="text-gray-300 mb-6" data-testid="text-popup-message">Message</p>
+            
+            <!-- Spinner -->
+            <div id="popup-spinner" class="text-center mb-6 hidden" data-testid="spinner-popup">
+                <svg class="spinner w-8 h-8 text-neon-cyan mx-auto" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+            </div>
+            
+            <button 
+                id="popup-ok-btn" 
+                onclick="closePopup()" 
+                class="neon-btn w-full py-3 px-6 rounded-lg text-white font-semibold"
+                data-testid="button-popup-ok"
+            >
+                OK
+            </button>
+        </div>
+    </div>
+</body>
+</html>
